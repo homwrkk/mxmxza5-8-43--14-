@@ -95,3 +95,13 @@ Replace user-visible "Worker" wording with "Team" on `/register` and elsewhere. 
 
 - Replace the primary receipt model `gemini-3.1-flash-lite` in `RECEIPT_MODELS` (`functions/src/index.ts`) before its earliest shutdown date of May 7, 2027. Google recommends `gemini-3.5-flash-lite` as the replacement. Test extraction on sample receipts before switching, since the newer model's default thinking level differs.
 - Remove `temperature: 0` from `extractReceipt` in `functions/src/index.ts`. Gemini 3.8 Flash ignores it, so the setting has no effect. Optional cleanup.
+
+## 7. Books: deferred bookkeeping items
+
+Deferred from the invoice lifecycle work. Sent, paid, and void for manual sales invoices, payment-date posting, and consolidated Payables are in place.
+
+- Partial payments on sales invoices and bills. Today an invoice or bill is paid in full on one date (`update_books_invoice_status` and `record_books_expense_payment`). Adding partial payments needs payment rows and a per-document balance.
+- Receivable and payable aging reports. The Books overview shows totals and an overdue count only; there is no bucketed report by days outstanding.
+- Bank-import matching. `client/pages/BooksBankImports.tsx` stages imported rows for review but does not match them to invoices or bills.
+- Invoices paid before the payment-date change post their payment on the invoice issue date. Decide whether to correct those journal entries, which are immutable, by posting adjusting entries.
+- Retiring a tax rate blocks later status changes on invoices that use it. `apply_books_invoice_tax` rechecks the rate on every update, so `update_books_invoice_status` fails for those invoices until the rate or invoice is reviewed.
