@@ -1,14 +1,15 @@
-import { ChangeEvent, useCallback, useEffect, useState } from "react";
+import { ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "../lib/supabase";
 import { uploadToB2 } from "../lib/b2Upload";
 import { downloadBooksDocument } from "../lib/attachmentDownload";
+import { compressPhoto } from "../lib/compressPhoto";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Input } from "../components/ui/input";
 import { useToast } from "../hooks/use-toast";
-import { RefreshCw } from "lucide-react";
+import { Camera, RefreshCw } from "lucide-react";
 import { BOOKS_SUPPORTED_CURRENCIES } from "../lib/booksCurrency";
 
 const RECEIPT_FOLDER = "books/receipts";
@@ -164,6 +165,10 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadKind, setUploadKind] = useState<DocumentKind>("receipt");
+  const [photo, setPhoto] = useState<{ file: File; section: "invoices" | "expenses" } | null>(null);
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [preparingPhoto, setPreparingPhoto] = useState(false);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [manualEntryIds, setManualEntryIds] = useState<Set<string>>(new Set());
@@ -215,10 +220,17 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
     return () => window.clearInterval(timer);
   }, [hasActiveReceipt, loadReceipts]);
 
-  const uploadReceipt = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
+  useEffect(() => {
+    if (!photo) return;
+    const url = URL.createObjectURL(photo.file);
+    setPhotoUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+      setPhotoUrl(null);
+    };
+  }, [photo]);
+
+  const uploadDocument = async (file: File) => {
     const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
     if (!ALLOWED_EXTENSIONS.includes(extension)) {
       toast({ title: "Choose an image or PDF", description: "Upload a JPG, PNG, WEBP, or PDF file.", variant: "destructive" });
@@ -270,11 +282,36 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
 
       toast({ title: `${documentKindLabel(documentKind)} uploaded`, description: "It will appear for review once it has been read." });
       await loadReceipts();
+      return true;
     } catch (error) {
       toast({ title: "Upload failed", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
     } finally {
       setUploading(false);
     }
+  };
+
+  const uploadReceipt = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) await uploadDocument(file);
+  };
+
+  const capturePhoto = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setPreparingPhoto(true);
+    try {
+      setPhoto({ file: await compressPhoto(file), section });
+    } catch {
+      toast({ title: "Photo could not be opened", description: "Take the photo again, or choose a JPG, PNG, WEBP, or PDF file.", variant: "destructive" });
+    } finally {
+      setPreparingPhoto(false);
+    }
+  };
+
+  const usePreviewedPhoto = async () => {
+    if (photo && await uploadDocument(photo.file)) setPhoto(null);
   };
 
   const retryReceipt = async (receipt: Receipt) => {
@@ -517,7 +554,24 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
             </select>
             <p className="text-xs text-muted-foreground">{uploadKind === "supplier_invoice" ? "Supplier invoices are recorded as unpaid bills until marked paid in Expenses." : "Receipts are recorded as paid expenses after approval."}</p>
           </div> : <p className="text-xs text-muted-foreground">You can save a draft or approve the invoice as sent. Recording payment and sending to the customer stay in the invoice list.</p>}
-          <Input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf" disabled={uploading} onChange={(event) => void uploadReceipt(event)} aria-label="Document file" />
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf" disabled={uploading} onChange={(event) => void uploadReceipt(event)} aria-label="Document file" />
+            <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(event) => void capturePhoto(event)} />
+            <Button type="button" variant="secondary" className="shrink-0" disabled={uploading || preparingPhoto} onClick={() => cameraInputRef.current?.click()}>
+              <Camera className="mr-2 h-4 w-4" />{preparingPhoto ? "Preparing photo…" : "Take photo"}
+            </Button>
+          </div>
+          {photo?.section === section && photoUrl && (
+            <div className="space-y-3 rounded-md border p-3">
+              <img src={photoUrl} alt="Captured document preview" className="mx-auto max-h-[60vh] max-w-full rounded-md" />
+              <p className="text-sm text-muted-foreground">Make sure all text and numbers are clear and readable. This will be uploaded as: {documentKindLabel(section === "invoices" ? "sales_invoice" : uploadKind)}.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" disabled={uploading || preparingPhoto} onClick={() => void usePreviewedPhoto()}>Use photo</Button>
+                <Button type="button" variant="outline" disabled={uploading || preparingPhoto} onClick={() => cameraInputRef.current?.click()}>Retake</Button>
+                <Button type="button" variant="ghost" disabled={uploading || preparingPhoto} onClick={() => setPhoto(null)}>Cancel</Button>
+              </div>
+            </div>
+          )}
           {uploading && <p className="text-sm text-muted-foreground">Uploading document…</p>}
         </CardContent>
       </Card>
