@@ -119,7 +119,7 @@ const defaultDraft = (receipt: Receipt, baseCurrency: string, taxRates: TaxRate[
     description: receipt.vendor ?? receipt.file_name,
     invoiceNumber: receipt.invoice_number ?? "",
     expenseDate,
-    dueDate: receipt.due_date ?? expenseDate,
+    dueDate: receipt.due_date ?? (receipt.document_kind === "sales_invoice" ? expenseDate : ""),
     currency: receipt.currency_code ?? baseCurrency,
     total: total != null ? String(total) : "",
     tip: isReceipt && receipt.tip_amount != null ? String(receipt.tip_amount) : "",
@@ -285,7 +285,7 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
         toast({ title: "Reading could not be restarted", description: error.message, variant: "destructive" });
         return;
       }
-      toast({ title: "Reading restarted", description: "The same file is being processed again. No expense or invoice is created until you approve it." });
+      toast({ title: "Reading restarted", description: receipt.document_kind === "sales_invoice" ? "Re-reading does not create an invoice. Review the details before saving a draft or creating the invoice." : "Re-reading does not create an expense. Review the details before approving it." });
       await loadReceipts();
     } catch (error) {
       toast({ title: "Reading could not be restarted", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
@@ -394,6 +394,10 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
       toast({ title: "Enter the invoice number", description: "Supplier invoices need their number to be recorded.", variant: "destructive" });
       return;
     }
+    if (receipt.document_kind === "supplier_invoice" && draft.dueDate && draft.dueDate < draft.expenseDate) {
+      toast({ title: "Check the due date", description: "Enter a due date on or after the invoice date.", variant: "destructive" });
+      return;
+    }
     setApprovingId(receipt.id);
     const { error } = await supabase.rpc("save_books_receipt_manual_entry", {
       p_receipt_id: receipt.id,
@@ -418,6 +422,11 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
       next.delete(receipt.id);
       return next;
     });
+    setEdits((current) => {
+      const next = { ...current };
+      delete next[receipt.id];
+      return next;
+    });
     await loadReceipts();
   };
 
@@ -435,8 +444,8 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
       toast({ title: "Enter the invoice number", description: "Invoices need their number to be recorded.", variant: "destructive" });
       return;
     }
-    if (kind === "sales_invoice" && (!draft.dueDate || draft.dueDate < draft.expenseDate)) {
-      toast({ title: "Check the due date", description: "Enter a due date on or after the issue date.", variant: "destructive" });
+    if ((kind === "sales_invoice" && !draft.dueDate) || (kind !== "receipt" && draft.dueDate && draft.dueDate < draft.expenseDate)) {
+      toast({ title: "Check the due date", description: "Enter a due date on or after the invoice date.", variant: "destructive" });
       return;
     }
     const overrideTotal = draft.acceptTotalDifference && totalDiffers(receipt, draft);
@@ -459,7 +468,7 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
         })
       : await supabase.rpc("approve_books_receipt", {
           p_receipt_id: receipt.id,
-          p_description: kind === "supplier_invoice" ? `${draft.description.trim()} - Invoice ${draft.invoiceNumber.trim()}` : draft.description.trim(),
+          p_description: draft.description.trim(),
           p_expense_date: draft.expenseDate,
           p_currency_code: draft.currency,
           p_amount: roundCents(amount + tip),
@@ -468,6 +477,8 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
           p_total_override: overrideTotal,
           p_total_override_reason: overrideReason,
           p_date_not_on_receipt: dateNotOnReceipt(receipt),
+          p_supplier_invoice_number: kind === "supplier_invoice" ? draft.invoiceNumber.trim() : null,
+          p_supplier_invoice_due_date: kind === "supplier_invoice" ? draft.dueDate || null : null,
         });
     setApprovingId(null);
     if (error) {
@@ -548,7 +559,7 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
 
                 {(receipt.status === "pending" || receipt.status === "processing") && <div className="space-y-2"><p role="status" className="text-sm text-muted-foreground">{receipt.error_message ? friendlyReceiptError(receipt.error_message) : "Scanning document…"}</p>{!manualEntryIds.has(receipt.id) && <Button type="button" variant="outline" size="sm" onClick={() => setManualEntryIds((current) => new Set(current).add(receipt.id))}>Enter details manually</Button>}</div>}
                 {receipt.status === "failed" && <div className="space-y-2"><p className="text-sm text-destructive">{friendlyReceiptError(receipt.error_message)}</p><p className="text-xs text-muted-foreground">Your file is safe, and no accounting entry has been created.</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" size="sm" disabled={retryingId !== null} onClick={() => void retryReceipt(receipt)}>{retryingId === receipt.id ? "Restarting…" : "Retry reading"}</Button>{!manualEntryIds.has(receipt.id) && <Button type="button" variant="outline" size="sm" onClick={() => setManualEntryIds((current) => new Set(current).add(receipt.id))}>Enter details manually</Button>}</div></div>}
-                {receipt.status === "approved" && <p className="text-sm text-muted-foreground">{kind === "sales_invoice" ? "Approved and saved as a sales invoice." : "Approved and recorded as an expense."}</p>}
+                {receipt.status === "approved" && <p className="text-sm text-muted-foreground">{kind === "sales_invoice" ? "Approved and saved as a sales invoice." : kind === "supplier_invoice" ? "Approved and recorded as an unpaid bill." : "Approved and recorded as an expense."}</p>}
                 {receipt.validation_notes && isReady && <p className="text-sm text-amber-700">{receipt.validation_notes}</p>}
 
                 {receipt.invoice_id && receipt.status === "ready" && <p className="text-sm text-muted-foreground">Draft saved in Books invoices. Continue editing or approve it here.</p>}
@@ -571,7 +582,7 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
                       <Input id={`receipt-date-${receipt.id}`} type="date" value={draft.expenseDate} onChange={(event) => updateDraft(receipt, { expenseDate: event.target.value })} />
                       {dateNotOnReceipt(receipt) && <p className="text-xs text-amber-700">{labels.notOnDocument}</p>}
                     </div>
-                    {kind === "sales_invoice" && (
+                    {kind !== "receipt" && (
                       <div className="space-y-1">
                         <label className="text-xs font-medium" htmlFor={`receipt-due-${receipt.id}`}>Due date</label>
                         <Input id={`receipt-due-${receipt.id}`} type="date" value={draft.dueDate} onChange={(event) => updateDraft(receipt, { dueDate: event.target.value })} />
@@ -639,7 +650,7 @@ const BooksReceipts = ({ organizationId, baseCurrency, taxCountryCode, taxRates,
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {kind === "sales_invoice" && <Button type="button" variant="outline" onClick={() => void saveScannedSalesInvoice(receipt, true)} disabled={approvingId === receipt.id}>{approvingId === receipt.id ? "Saving…" : "Save as draft"}</Button>}
-                        {manualEntryIds.has(receipt.id) && kind !== "sales_invoice" && <Button type="button" variant="outline" onClick={() => void saveManualEntry(receipt)} disabled={approvingId === receipt.id}>{approvingId === receipt.id ? "Saving…" : "Save details"}</Button>}
+                        {kind !== "sales_invoice" && (isReady || manualEntryIds.has(receipt.id)) && <Button type="button" variant="outline" onClick={() => void saveManualEntry(receipt)} disabled={approvingId === receipt.id}>{approvingId === receipt.id ? "Saving…" : "Save details"}</Button>}
                         {(isReady || kind === "sales_invoice") && <Button type="button" onClick={() => kind === "sales_invoice" ? void saveScannedSalesInvoice(receipt, false) : void approve(receipt)} disabled={approvingId === receipt.id || (totalDiffers(receipt, draft) && (!draft.acceptTotalDifference || !draft.totalOverrideReason.trim()))}>
                           {approvingId === receipt.id ? "Saving…" : kind === "sales_invoice" && draft.taxRateId === "custom" && hasTax ? "Approve as captured" : labels.approve}
                         </Button>}
